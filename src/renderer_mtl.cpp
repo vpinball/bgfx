@@ -2210,7 +2210,7 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 					if (NULL != fb.m_swapChain
 					&&  NULL != fb.m_swapChain->m_metalLayer)
 					{
-						fb.m_swapChain->m_metalLayer->setDisplaySyncEnabled(displaySync);
+						fb.m_swapChain->m_metalLayer->setDisplaySyncEnabled(displaySync && fb.m_swapChain == m_mainFrameBuffer.m_swapChain);
 					}
 				}
 
@@ -6413,18 +6413,24 @@ static_assert(BX_COUNTOF(s_accessNames) == Access::Count, "Invalid s_accessNames
 
 #if BX_PLATFORM_OSX
 #	if __MAC_OS_X_VERSION_MAX_ALLOWED >= 101300
+		// Only sync the main swap chain to its display as all swap chains are presented from the same thread.
+		const bool mainSwapChain = this == s_renderMtl->m_mainFrameBuffer.m_swapChain;
+
 		if (s_renderMtl->m_hasVSync)
 		{
-			m_metalLayer->setDisplaySyncEnabled(!!(s_renderMtl->m_reset & BGFX_RESET_VSYNC) );
+			m_metalLayer->setDisplaySyncEnabled(mainSwapChain && !!(s_renderMtl->m_reset & BGFX_RESET_VSYNC) );
 		}
 
 		if (s_renderMtl->m_hasMaximumDrawableCount)
 		{
-			m_metalLayer->setMaximumDrawableCount(bx::clamp<uint32_t>(
-				  maxFrameLatency != 0 ? maxFrameLatency : BGFX_CONFIG_MAX_FRAME_LATENCY
-				, 2
-				, 3
-				) );
+			m_metalLayer->setMaximumDrawableCount(mainSwapChain
+				? bx::clamp<uint32_t>(
+					  maxFrameLatency != 0 ? maxFrameLatency : BGFX_CONFIG_MAX_FRAME_LATENCY
+					, 2
+					, 3
+					)
+				: 3
+				);
 		}
 #	endif // __MAC_OS_X_VERSION_MAX_ALLOWED >= 101300
 #endif // BX_PLATFORM_OSX
