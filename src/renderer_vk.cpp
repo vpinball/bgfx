@@ -401,6 +401,7 @@ VK_IMPORT_DEVICE
 			KHR_get_physical_device_properties2,
 			KHR_get_surface_capabilities2,
 			KHR_present_id,
+			KHR_present_wait,
 			KHR_shader_float16_int8,
 			KHR_surface_maintenance1,
 			KHR_swapchain_maintenance1,
@@ -458,7 +459,8 @@ VK_IMPORT_DEVICE
 		{ "VK_KHR_fragment_shading_rate",           1, false, false, true,                                                          Layer::Count },
 		{ "VK_KHR_get_physical_device_properties2", 1, false, false, true,                                                          Layer::Count },
 		{ "VK_KHR_get_surface_capabilities2",       1, false, false, true,                                                          Layer::Count },
-		{ "VK_KHR_present_id",                      1, false, false, false,                                                         Layer::Count },
+		{ "VK_KHR_present_id",                      1, false, false, true,                                                          Layer::Count },
+		{ "VK_KHR_present_wait",                    1, false, false, true,                                                          Layer::Count },
 		{ "VK_KHR_shader_float16_int8",             1, false, false, true,                                                          Layer::Count },
 		{ "VK_KHR_surface_maintenance1",            1, false, false, true,                                                          Layer::Count },
 		{ "VK_KHR_swapchain_maintenance1",          1, false, false, true,                                                          Layer::Count },
@@ -515,6 +517,44 @@ VK_IMPORT_DEVICE
 		}
 
 		return supported;
+	}
+
+	static const VulkanExternalDevice* getExternalDevice()
+	{
+		return NULL != g_platformData.context
+			? (const VulkanExternalDevice*)g_platformData.queue
+			: NULL
+			;
+	}
+
+	static bool isExtensionEnabled(const char* _name, const char* const* _extensions, uint32_t _num)
+	{
+		for (uint32_t ii = 0; ii < _num; ++ii)
+		{
+			if (0 == bx::strCmp(_name, _extensions[ii]) )
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	// An external device only has the extensions its owner enabled, enumeration reports what the driver offers.
+	static void applyExternalDeviceExtensions(const VulkanExternalDevice* _externalDevice, Extension _extensions[Extension::Count])
+	{
+		for (uint32_t ii = 0; ii < Extension::Count; ++ii)
+		{
+			Extension& extension = _extensions[ii];
+
+			if (extension.m_supported)
+			{
+				extension.m_supported = extension.m_instanceExt
+					? isExtensionEnabled(extension.m_name, _externalDevice->instanceExtensions, _externalDevice->numInstanceExtensions)
+					: isExtensionEnabled(extension.m_name, _externalDevice->deviceExtensions,   _externalDevice->numDeviceExtensions)
+					;
+			}
+		}
 	}
 
 	static bool wsiSurfaceSupported()
@@ -1443,6 +1483,7 @@ VK_IMPORT_DEVICE
 			, m_memoryLru()
 			, m_device(NULL)
 			, m_externalDevice(NULL)
+			, m_externalInstance(false)
 			, m_renderDocDll(NULL)
 			, m_vulkan1Dll(NULL)
 			, m_pipelineMruNum(0)
@@ -1489,14 +1530,16 @@ VK_IMPORT_DEVICE
 			VkPhysicalDeviceLineRasterizationFeaturesEXT lineRasterizationFeatures = {};
 			VkPhysicalDeviceCustomBorderColorFeaturesEXT customBorderColorFeatures = {};
 			VkPhysicalDeviceFragmentShadingRateFeaturesKHR fragmentShadingRate = {};
+			VkPhysicalDevicePresentIdFeaturesKHR presentIdFeatures = {};
+			VkPhysicalDevicePresentWaitFeaturesKHR presentWaitFeatures = {};
 			VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT swapchainMaintenance1Features = {};
 			VkPhysicalDeviceShaderFloat16Int8Features shaderFloat16Int8Features = {};
 			VkPhysicalDevice16BitStorageFeatures storage16BitFeatures = {};
 			VkPhysicalDeviceTimelineSemaphoreFeatures timelineSemaphoreFeatures = {};
-			VkPhysicalDevicePresentIdFeaturesKHR presentIdFeatures = {};
 			VkPhysicalDeviceVulkan12Features vulkan12Features = {};
 			bool vulkan12FeaturesChained = false;
 			bool shaderOutputLayer       = false;
+			bool presentIdFeaturesChained = false;
 
 			m_fbh = BGFX_INVALID_HANDLE;
 			m_diagnostics = _init.diagnostics;
@@ -1587,7 +1630,7 @@ VK_IMPORT
 					&& NULL == g_platformData.context
 					;
 
-				s_extension[Extension::KHR_present_id ].m_initialize = lowLatency;
+				// KHR_present_id is initialized unconditionally as it is also required by KHR_present_wait.
 				s_extension[Extension::NV_low_latency2].m_initialize = lowLatency;
 
 				s_extension[Extension::KHR_present_id ].m_supported = false;
@@ -1753,11 +1796,24 @@ VK_IMPORT
 					BX_UNUSED(s_allocationCb);
 				}
 
-				result = vkCreateInstance(
-					  &ici
-					, m_allocatorCb
-					, &m_instance
-					);
+				const VulkanExternalDevice* externalDevice = getExternalDevice();
+
+				if (NULL != externalDevice
+				&&  NULL != externalDevice->instance)
+				{
+					m_instance = (VkInstance)externalDevice->instance;
+					m_externalInstance = true;
+					applyExternalDeviceExtensions(externalDevice, s_extension);
+					result = VK_SUCCESS;
+				}
+				else
+				{
+					result = vkCreateInstance(
+						  &ici
+						, m_allocatorCb
+						, &m_instance
+						);
+				}
 
 				if (VK_SUCCESS != result)
 				{
@@ -2003,9 +2059,43 @@ VK_IMPORT_INSTANCE
 					physicalDeviceIdx = physicalDeviceOrder[0];
 				}
 
+				const VulkanExternalDevice* externalDevice = getExternalDevice();
+
+				if (NULL != externalDevice
+				&&  NULL != externalDevice->physicalDevice)
+				{
+					physicalDeviceIdx = UINT32_MAX;
+
+					for (uint32_t ii = 0; ii < numPhysicalDevices; ++ii)
+					{
+						if (physicalDevices[ii] == (VkPhysicalDevice)externalDevice->physicalDevice)
+						{
+							physicalDeviceIdx = ii;
+						}
+					}
+
+					if (UINT32_MAX == physicalDeviceIdx)
+					{
+						BX_TRACE("Init error: External physical device is not enumerated by the instance.");
+						goto error;
+					}
+				}
+
 				m_physicalDevice = physicalDevices[physicalDeviceIdx];
 
 				bx::memCopy(&s_extension[0], &physicalDeviceExtensions[physicalDeviceIdx][0], sizeof(s_extension) );
+
+				if (NULL != externalDevice)
+				{
+					applyExternalDeviceExtensions(externalDevice, s_extension);
+
+					if (!headless
+					&&  !isExtensionEnabled(VK_KHR_SWAPCHAIN_EXTENSION_NAME, externalDevice->deviceExtensions, externalDevice->numDeviceExtensions) )
+					{
+						BX_TRACE("Init error: External device was created without VK_KHR_swapchain, no swap chain can be created on it.");
+						goto error;
+					}
+				}
 
 				if (s_extension[Extension::KHR_surface_maintenance1].m_supported)
 				{
@@ -2068,6 +2158,23 @@ VK_IMPORT_INSTANCE
 						next = (VkBaseOutStructure*)&customBorderColorFeatures;
 						customBorderColorFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT;
 						customBorderColorFeatures.pNext = NULL;
+					}
+
+					if (s_extension[Extension::KHR_present_id].m_supported)
+					{
+						next->pNext = (VkBaseOutStructure*)&presentIdFeatures;
+						next = (VkBaseOutStructure*)&presentIdFeatures;
+						presentIdFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+						presentIdFeatures.pNext = NULL;
+						presentIdFeaturesChained = true;
+					}
+
+					if (s_extension[Extension::KHR_present_wait].m_supported)
+					{
+						next->pNext = (VkBaseOutStructure*)&presentWaitFeatures;
+						next = (VkBaseOutStructure*)&presentWaitFeatures;
+						presentWaitFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR;
+						presentWaitFeatures.pNext = NULL;
 					}
 
 					if (s_extension[Extension::EXT_swapchain_maintenance1].m_supported
@@ -2183,40 +2290,46 @@ VK_IMPORT_INSTANCE
 
 					if (lowLatencySupported)
 					{
+						VkPhysicalDevicePresentIdFeaturesKHR lowLatencyPresentIdFeatures = {};
+						lowLatencyPresentIdFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+						lowLatencyPresentIdFeatures.pNext = NULL;
+
 						VkPhysicalDeviceFeatures2KHR deviceFeatures2;
 						deviceFeatures2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2_KHR;
 						deviceFeatures2.pNext = &timelineSemaphoreFeatures;
 
 						timelineSemaphoreFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES;
-						timelineSemaphoreFeatures.pNext = &presentIdFeatures;
-
-						presentIdFeatures.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
-						presentIdFeatures.pNext = NULL;
+						timelineSemaphoreFeatures.pNext = &lowLatencyPresentIdFeatures;
 
 						vkGetPhysicalDeviceFeatures2KHR(m_physicalDevice, &deviceFeatures2);
 
 						lowLatencySupported = true
 							&& timelineSemaphoreFeatures.timelineSemaphore
-							&& presentIdFeatures.presentId
+							&& lowLatencyPresentIdFeatures.presentId
 							;
 					}
 
 					if (lowLatencySupported)
 					{
-						presentIdFeatures.pNext = (VkBaseOutStructure*)nextFeatures;
-
 						if (vulkan12FeaturesChained)
 						{
 							vulkan12Features.timelineSemaphore = VK_TRUE;
-							nextFeatures = &presentIdFeatures;
 						}
 						else
 						{
+							timelineSemaphoreFeatures.pNext = (VkBaseOutStructure*)nextFeatures;
 							nextFeatures = &timelineSemaphoreFeatures;
+						}
+
+						if (!presentIdFeaturesChained)
+						{
+							presentIdFeatures.sType     = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR;
+							presentIdFeatures.pNext     = (VkBaseOutStructure*)nextFeatures;
+							presentIdFeatures.presentId = VK_TRUE;
+							nextFeatures = &presentIdFeatures;
 						}
 					}
 
-					s_extension[Extension::KHR_present_id ].m_supported = lowLatencySupported;
 					s_extension[Extension::NV_low_latency2].m_supported = lowLatencySupported;
 				}
 
@@ -2311,6 +2424,13 @@ VK_IMPORT_INSTANCE
 
 				m_timerQuerySupport = m_deviceProperties.limits.timestampComputeAndGraphics;
 
+				m_presentWaitSupported = true
+					&& s_extension[Extension::KHR_present_id].m_supported
+					&& presentIdFeatures.presentId
+					&& s_extension[Extension::KHR_present_wait].m_supported
+					&& presentWaitFeatures.presentWait
+					;
+
 				m_swapchainMaintenance1Supported = true
 					&& (false
 						|| s_extension[Extension::EXT_swapchain_maintenance1].m_supported
@@ -2356,6 +2476,7 @@ VK_IMPORT_INSTANCE
 						&& storage16BitFeatures.storageInputOutput16
 						? BGFX_CAPS_SHADER_F16
 						: 0)
+					| (s_extension[Extension::KHR_present_id].m_supported && s_extension[Extension::KHR_present_wait].m_supported ? BGFX_CAPS_WAITABLE_SWAPCHAIN : 0)
 					;
 
 				const uint32_t maxAttachments = bx::min<uint32_t>(
@@ -2561,6 +2682,22 @@ VK_IMPORT_INSTANCE
 					}
 				}
 
+				if (const VulkanExternalDevice* externalDevice = getExternalDevice(); NULL != externalDevice
+				&&  UINT32_MAX != externalDevice->queueFamilyIndex)
+				{
+					constexpr VkQueueFlags requiredFlags = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+
+					if (externalDevice->queueFamilyIndex >= queueFamilyPropertyCount
+					||  requiredFlags != (requiredFlags & queueFamilyPropertices[externalDevice->queueFamilyIndex].queueFlags) )
+					{
+						BX_TRACE("Init error: External device queue family %d is not a combined graphics and compute queue.", externalDevice->queueFamilyIndex);
+						bx::freePtr(queueFamilyPropertices);
+						goto error;
+					}
+
+					m_globalQueueFamily = externalDevice->queueFamilyIndex;
+				}
+
 				bx::freePtr(queueFamilyPropertices);
 
 				if (UINT32_MAX == m_globalQueueFamily)
@@ -2745,7 +2882,7 @@ VK_IMPORT_DEVICE
 			{
 				m_maxFrameLatency = _init.swapChain.maxFrameLatency == 0
 					? BGFX_CONFIG_MAX_FRAME_LATENCY
-					: _init.swapChain.maxFrameLatency
+					: bx::min<uint32_t>(_init.swapChain.maxFrameLatency + 1, BGFX_CONFIG_MAX_FRAME_LATENCY)
 					;
 
 				result = m_cmd.init(m_globalQueueFamily, m_globalQueue);
@@ -3005,7 +3142,12 @@ VK_IMPORT_DEVICE
 					vkDestroyDebugReportCallbackEXT(m_instance, m_debugReportCallback, m_allocatorCb);
 				}
 
-				vkDestroyInstance(m_instance, m_allocatorCb);
+				if (!m_externalInstance)
+				{
+					vkDestroyInstance(m_instance, m_allocatorCb);
+				}
+
+				m_externalInstance = false;
 				[[fallthrough]];
 
 			case ErrorState::LoadedVulkan1:
@@ -3110,7 +3252,12 @@ VK_IMPORT_DEVICE
 				vkDestroyDebugReportCallbackEXT(m_instance, m_debugReportCallback, m_allocatorCb);
 			}
 
-			vkDestroyInstance(m_instance, m_allocatorCb);
+			if (!m_externalInstance)
+			{
+				vkDestroyInstance(m_instance, m_allocatorCb);
+			}
+
+			m_externalInstance = false;
 
 			bx::dlclose(m_vulkan1Dll);
 			m_vulkan1Dll  = NULL;
@@ -3150,6 +3297,16 @@ VK_IMPORT_DEVICE
 			}
 
 			return lost;
+		}
+
+		bool waitForSwapchain() override
+		{
+			if (m_numWindows == 0)
+			{
+				return false;
+			}
+
+			return m_backBuffer.m_swapChain.waitForSwapchain();
 		}
 
 		void flip() override
@@ -4072,7 +4229,8 @@ VK_IMPORT_DEVICE
 
 				for (uint16_t ii = 0; ii < m_numWindows; ++ii)
 				{
-					getFrameBuffer(m_windows[ii]).m_swapChain.m_vsync = vsync;
+					FrameBufferVK& fb = getFrameBuffer(m_windows[ii]);
+					fb.m_swapChain.m_vsync = vsync && &fb == &m_backBuffer;
 				}
 
 				maskFlags &= ~BGFX_RESET_VSYNC;
@@ -7008,6 +7166,7 @@ VK_IMPORT_DEVICE
 		bool m_bresenhamLineSupport = false;
 		bool m_borderColorSupport;
 		bool m_timerQuerySupport;
+		bool m_presentWaitSupported = false;
 		bool m_swapchainMaintenance1Supported = false;
 		bool m_lost = false;
 
@@ -7049,6 +7208,7 @@ VK_IMPORT_DEVICE
 
 		VkDevice m_device;
 		VkDevice m_externalDevice;
+		bool m_externalInstance;
 		uint32_t m_globalQueueFamily;
 		VkQueue  m_globalQueue;
 		uint32_t m_videoDecodeQueueFamily;
@@ -10599,7 +10759,7 @@ VK_DESTROY
 
 		m_nwh   = _nwh;
 		m_desc  = _desc;
-		m_vsync = !!(s_renderVK->m_reset & BGFX_RESET_VSYNC);
+		m_vsync = !!(s_renderVK->m_reset & BGFX_RESET_VSYNC) && this == &s_renderVK->m_backBuffer.m_swapChain;
 
 		m_queue = s_renderVK->m_globalQueue;
 
@@ -10733,7 +10893,7 @@ VK_DESTROY
 		const uint64_t recreateSwapchainMask   = BGFX_SWAP_CHAIN_SRGB_BACKBUFFER | BGFX_SWAP_CHAIN_HDR10 | BGFX_SWAP_CHAIN_TRANSPARENT_BACKBUFFER;
 		const uint64_t recreateAttachmentsMask = BGFX_SWAP_CHAIN_MSAA_MASK;
 
-		const bool vsync = !!(s_renderVK->m_reset & BGFX_RESET_VSYNC);
+		const bool vsync = !!(s_renderVK->m_reset & BGFX_RESET_VSYNC) && this == &s_renderVK->m_backBuffer.m_swapChain;
 		const bool vsyncChanged = false
 			|| (m_vsync != vsync && !m_presentModeSwitch)
 			;
@@ -11487,6 +11647,7 @@ VK_DESTROY
 
 		release(m_swapChain);
 		m_numSwapChainImages = 0;
+		m_lastPresentId = 0;
 
 		s_renderVK->memoryTrack(MemoryType::SwapChain, -m_backBufferMemory);
 		m_backBufferMemory = 0;
@@ -11724,6 +11885,27 @@ VK_DESTROY
 		}
 
 		uint32_t idx = UINT32_MAX;
+
+		if (!_vsync
+		&&  this != &s_renderVK->m_backBuffer.m_swapChain)
+		{
+			for (uint32_t ii = 0; ii < BX_COUNTOF(s_presentMode) && UINT32_MAX == idx; ++ii)
+			{
+				if (VK_PRESENT_MODE_MAILBOX_KHR != s_presentMode[ii].mode)
+				{
+					continue;
+				}
+
+				for (uint32_t jj = 0; jj < numPresentModes; ++jj)
+				{
+					if (VK_PRESENT_MODE_MAILBOX_KHR == presentModes[jj])
+					{
+						idx = ii;
+						break;
+					}
+				}
+			}
+		}
 
 		for (uint32_t ii = 0; ii < BX_COUNTOF(s_presentMode) && UINT32_MAX == idx; ++ii)
 		{
@@ -12131,6 +12313,22 @@ VK_DESTROY
 		return true;
 	}
 
+	bool SwapChainVK::waitForSwapchain()
+	{
+		if (VK_NULL_HANDLE == m_swapChain || !s_renderVK->m_presentWaitSupported || m_lastPresentId == 0)
+		{
+			return false;
+		}
+
+		VkResult result = vkWaitForPresentKHR(
+			s_renderVK->m_device,
+			m_swapChain,
+			m_lastPresentId,
+			1000000000ULL);
+
+		return result == VK_SUCCESS;
+	}
+
 	void SwapChainVK::present()
 	{
 		BGFX_PROFILER_SCOPE("SwapChainVk::present", kColorFrame);
@@ -12164,19 +12362,29 @@ VK_DESTROY
 				pi.pNext = &presentModeInfo;
 			}
 
+			// A swapchain may only be associated with a single VkPresentIdKHR per
+			// present, and its ids must be strictly increasing. The Reflex latency
+			// frame id may lag the present counter, so a single counter drives the
+			// tagged id; it is also the id waitForSwapchain() waits on.
 			VkPresentIdKHR presentId;
-			const uint64_t lowLatencyPresentId = s_renderVK->m_lowLatencyPresentId;
+			const uint64_t lowLatencyPresentId = isLowLatency() ? s_renderVK->m_lowLatencyPresentId : 0;
 
-			if (isLowLatency()
-			&&  0 != lowLatencyPresentId)
+			if (0 != lowLatencyPresentId)
 			{
+				s_renderVK->m_lowLatencyPresentId = 0;
+			}
+
+			if (s_renderVK->m_presentWaitSupported
+			||  0 != lowLatencyPresentId)
+			{
+				m_lastPresentId = bx::max(m_lastPresentId + 1, lowLatencyPresentId);
+
 				presentId.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR;
 				presentId.pNext = pi.pNext;
 				presentId.swapchainCount = 1;
-				presentId.pPresentIds    = &lowLatencyPresentId;
+				presentId.pPresentIds    = &m_lastPresentId;
 
 				pi.pNext = &presentId;
-				s_renderVK->m_lowLatencyPresentId = 0;
 			}
 
 			VkResult result;
