@@ -4229,7 +4229,8 @@ VK_IMPORT_DEVICE
 
 				for (uint16_t ii = 0; ii < m_numWindows; ++ii)
 				{
-					getFrameBuffer(m_windows[ii]).m_swapChain.m_vsync = vsync;
+					FrameBufferVK& fb = getFrameBuffer(m_windows[ii]);
+					fb.m_swapChain.m_vsync = vsync && &fb == &m_backBuffer;
 				}
 
 				maskFlags &= ~BGFX_RESET_VSYNC;
@@ -10758,7 +10759,7 @@ VK_DESTROY
 
 		m_nwh   = _nwh;
 		m_desc  = _desc;
-		m_vsync = !!(s_renderVK->m_reset & BGFX_RESET_VSYNC);
+		m_vsync = !!(s_renderVK->m_reset & BGFX_RESET_VSYNC) && this == &s_renderVK->m_backBuffer.m_swapChain;
 
 		m_queue = s_renderVK->m_globalQueue;
 
@@ -10892,7 +10893,7 @@ VK_DESTROY
 		const uint64_t recreateSwapchainMask   = BGFX_SWAP_CHAIN_SRGB_BACKBUFFER | BGFX_SWAP_CHAIN_HDR10 | BGFX_SWAP_CHAIN_TRANSPARENT_BACKBUFFER;
 		const uint64_t recreateAttachmentsMask = BGFX_SWAP_CHAIN_MSAA_MASK;
 
-		const bool vsync = !!(s_renderVK->m_reset & BGFX_RESET_VSYNC);
+		const bool vsync = !!(s_renderVK->m_reset & BGFX_RESET_VSYNC) && this == &s_renderVK->m_backBuffer.m_swapChain;
 		const bool vsyncChanged = false
 			|| (m_vsync != vsync && !m_presentModeSwitch)
 			;
@@ -11884,6 +11885,27 @@ VK_DESTROY
 		}
 
 		uint32_t idx = UINT32_MAX;
+
+		if (!_vsync
+		&&  this != &s_renderVK->m_backBuffer.m_swapChain)
+		{
+			for (uint32_t ii = 0; ii < BX_COUNTOF(s_presentMode) && UINT32_MAX == idx; ++ii)
+			{
+				if (VK_PRESENT_MODE_MAILBOX_KHR != s_presentMode[ii].mode)
+				{
+					continue;
+				}
+
+				for (uint32_t jj = 0; jj < numPresentModes; ++jj)
+				{
+					if (VK_PRESENT_MODE_MAILBOX_KHR == presentModes[jj])
+					{
+						idx = ii;
+						break;
+					}
+				}
+			}
+		}
 
 		for (uint32_t ii = 0; ii < BX_COUNTOF(s_presentMode) && UINT32_MAX == idx; ++ii)
 		{
