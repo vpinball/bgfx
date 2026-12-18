@@ -218,6 +218,9 @@ public:
 							swapChain.nwh    = win.m_nwh;
 							swapChain.width  = win.m_width;
 							swapChain.height = win.m_height;
+							// Exercise per-window back buffer counts: windows get 2, 3 or 4
+							// depending on their id, while the main window keeps its default.
+							swapChain.numBackBuffers = 2 + (viewId % 3);
 
 							if (bgfx::isValid(m_fbh[viewId]) )
 							{

@@ -5999,6 +5999,7 @@ namespace bgfx
 		virtual RendererType::Enum getRendererType() const = 0;
 		virtual const char* getRendererName() const = 0;
 		virtual bool isDeviceRemoved() = 0;
+		virtual bool waitForSwapchain() = 0;
 		virtual void flip() = 0;
 		virtual void createIndexBuffer(IndexBufferHandle _handle, const Memory* _mem, uint16_t _flags) = 0;
 		virtual void destroyIndexBuffer(IndexBufferHandle _handle) = 0;
@@ -8607,7 +8608,23 @@ namespace bgfx
 				desc.maxFrameLatency = main.maxFrameLatency;
 			}
 
+			desc.numBackBuffers = checkSwapChainNumBackBuffers(desc.numBackBuffers);
+
 			return desc;
+		}
+
+		static uint8_t checkSwapChainNumBackBuffers(uint8_t _numBackBuffers)
+		{
+			const uint8_t numBackBuffers = bx::clamp<uint8_t>(_numBackBuffers, 2, BGFX_CONFIG_MAX_BACK_BUFFERS);
+
+			BX_WARN(numBackBuffers == _numBackBuffers
+				, "Swap chain numBackBuffers %d is out of range, clamped to %d (valid range is [2, BGFX_CONFIG_MAX_BACK_BUFFERS=%d])."
+				, _numBackBuffers
+				, numBackBuffers
+				, BGFX_CONFIG_MAX_BACK_BUFFERS
+				);
+
+			return numBackBuffers;
 		}
 
 		static uint32_t checkSwapChainFlags(uint32_t _flags)
@@ -9363,6 +9380,7 @@ namespace bgfx
 		void latencySimulationStart();
 
 		// render thread
+		bool waitForSwapchain();
 		void flip();
 		RenderFrame::Enum renderFrame(int32_t _msecs = -1);
 		void flushTextureUpdateBatch(CommandBuffer& _cmdbuf);
